@@ -19,22 +19,30 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Check & Install Android SDK / NDK / CMake
+      - name: Check Android SDK / NDK / CMake
         run: |
           set -e
           export ANDROID_SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
-          SDKMANAGER="$(find "$ANDROID_SDK_ROOT/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n 1)"
-          yes | "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" --licenses >/dev/null || true
-          "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" --install \
-            "platforms;android-34" \
-            "build-tools;34.0.0" \
-            "ndk;26.3.11579264" \
-            "cmake;3.22.1"
+          ls -la "$ANDROID_SDK_ROOT/ndk" "$ANDROID_SDK_ROOT/cmake" || true
+          SDKMANAGER="$(find "$ANDROID_SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" --licenses >/dev/null || true
+            "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" --install \
+              "platforms;android-34" \
+              "build-tools;34.0.0" \
+              "cmake;3.22.1" || true
+          fi
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
+
+      - name: Check repo layout
+        run: |
+          pwd
+          ls -la
+          find app native -maxdepth 4 -type f 2>/dev/null || true
 
       - name: Scaffold minimal Gradle & CMake config if missing
         run: |
@@ -85,6 +93,7 @@ jobs:
           android {
               namespace "com.dirty.init"
               compileSdk 34
+              ndkVersion "26.1.10909125"
 
               defaultConfig {
                   applicationId "com.dirty.init"
@@ -144,17 +153,20 @@ jobs:
           cmake_minimum_required(VERSION 3.22.1)
           project("dirtyinit")
 
+          set(NATIVE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../native")
+          message(STATUS "NATIVE_DIR=${NATIVE_DIR}")
+
           add_library(dirtyinit SHARED
-              ../../../native/dirtyinit.c
-              ../../../native/dfi_exploit.c
+              "${NATIVE_DIR}/dirtyinit.c"
+              "${NATIVE_DIR}/dfi_exploit.c"
           )
 
           find_library(log-lib log)
           target_link_libraries(dirtyinit ${log-lib})
 
           add_executable(dirtyinit_cli
-              ../../../native/dirtyinit.c
-              ../../../native/dfi_exploit.c
+              "${NATIVE_DIR}/dirtyinit.c"
+              "${NATIVE_DIR}/dfi_exploit.c"
           )
           target_compile_definitions(dirtyinit_cli PRIVATE BUILD_CLI=1)
           target_link_libraries(dirtyinit_cli ${log-lib})
@@ -164,7 +176,19 @@ jobs:
       - name: Build Debug & Release APK
         run: gradle assembleDebug assembleRelease --stacktrace
 
+      - name: Dump CMake logs on failure
+        if: failure()
+        run: |
+          find app -name "CMakeError.log" -o -name "CMakeOutput.log" -o -name "build.ninja" 2>/dev/null || true
+          for f in app/.cxx/*/*/*.txt app/.cxx/*/*/*.log; do
+            if [ -f "$f" ]; then
+              echo "===== $f ====="
+              tail -n 80 "$f"
+            fi
+          done
+
       - name: Upload APKs
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: DirtyInit-APKs
